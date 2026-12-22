@@ -12,7 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from . import __version__, background
-from .config import Settings, app_data_dir
+from .config import Settings, app_data_dir, set_active_output
 from .pipeline import STAGE_LABELS, STAGES, Pipeline
 
 GUI_STATE = app_data_dir() / "gui.json"
@@ -31,6 +31,7 @@ class App:
         self._web_lock = threading.Lock()
         st = self._load_state()
         self.s = Settings.from_dict(st)
+        set_active_output(self.s.output or None)   # v0.9.1: models default to <output>/_index/models
 
         pad = {"padx": 6, "pady": 3}
         top = ttk.Frame(root); top.pack(fill="x", **pad)
@@ -139,6 +140,7 @@ class App:
         s.face_pack = self.v_pack.get()
         s.use_videos = self.v_videos.get()
         s.run_mode = self.mode_value()
+        set_active_output(s.output or None)
         GUI_STATE.write_text(json.dumps(s.to_dict(), indent=2), encoding="utf-8")
         return s
 
@@ -188,6 +190,8 @@ class App:
         d = filedialog.askdirectory(title="Choose an output folder (preferably empty, on a drive with room)")
         if d:
             self.out_var.set(d)
+            set_active_output(d)
+            self.refresh_model_status()
             self.ensure_web_server()
 
     def write_log(self, text: str):

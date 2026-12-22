@@ -65,8 +65,93 @@ def save_app_config(**changes) -> dict:
     return d
 
 
-def default_models_dir() -> Path:
+def app_data_models_dir() -> Path:
+    """The pre-0.9.1 default models folder (%LOCALAPPDATA%\\PhotoSorter\\models)."""
     return app_data_dir() / "models"
+
+
+_active_output: Path | None = None   # output folder chosen in this process (CLI --out, GUI, setup)
+
+
+def set_active_output(output_root) -> None:
+    """Remember the output/library folder being used now, so the default models folder follows it."""
+    global _active_output
+    _active_output = Path(output_root) if output_root else None
+
+
+def configured_output_root() -> Path | None:
+    """The output folder in use: the one set in this process, else the one saved in gui.json."""
+    if _active_output:
+        return _active_output
+    import json
+
+    try:
+        out = json.loads((app_data_dir() / "gui.json").read_text(encoding="utf-8")).get("output")
+    except Exception:
+        out = None
+    return Path(out) if out else None
+
+
+def library_models_dir(output_root) -> Path:
+    """v0.9.1: models live inside the library, in <output>/_index/models, so they survive a Windows reinstall."""
+    return Path(output_root) / INDEX_DIRNAME / "models"
+
+
+def default_models_dir(output_root=None) -> Path:
+    """Default models folder: <output>/_index/models when an output folder is known, else the app data folder."""
+    out = Path(output_root) if output_root else configured_output_root()
+    return library_models_dir(out) if out else app_data_models_dir()
+
+
+def folder_has_models(folder) -> bool:
+    """True when a folder holds downloaded model files (any .onnx)."""
+    folder = Path(folder)
+    if not folder.is_dir():
+        return False
+    try:
+        return next(folder.rglob("*.onnx"), None) is not None
+    except OSError:
+        return False
+
+
+def legacy_models_dirs(output_root=None) -> list[Path]:
+    """Older places models may already be: <output>/models, %LOCALAPPDATA%\\PhotoSorter\\models, and (run from
+    source) a models folder next to the app."""
+    out = Path(output_root) if output_root else configured_output_root()
+    cands = []
+    if out:
+        cands.append(Path(out) / "models")
+    cands.append(app_data_models_dir())
+    if not is_frozen():
+        cands.append(install_dir() / "models")
+    return cands
+
+
+def adopt_models(src, dst) -> bool:
+    """Copy model files from an older models folder into <output>/_index/models. Copies to a temporary folder
+    first and renames it into place, so an interrupted copy never looks complete. Returns True on success."""
+    import shutil
+
+    src, dst = Path(src), Path(dst)
+    tmp = dst.with_name(dst.name + ".copying")
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+        shutil.copytree(src, tmp, ignore=shutil.ignore_patterns("*.part"))
+        if dst.exists():
+            # keep anything already in the new folder (e.g. a partly downloaded file)
+            for item in tmp.iterdir():
+                target = dst / item.name
+                if not target.exists():
+                    item.replace(target)
+            shutil.rmtree(tmp, ignore_errors=True)
+        else:
+            tmp.replace(dst)
+        return folder_has_models(dst)
+    except (OSError, shutil.Error):
+        shutil.rmtree(tmp, ignore_errors=True)
+        return False
 
 
 def models_dir() -> Path:
@@ -76,10 +161,24 @@ def models_dir() -> Path:
         # v0.5: the folder picked in onboarding (models live outside the install folder, so updates keep them)
         d = Path(load_app_config()["models_dir"])
     else:
-        # Source installs: prefer a "models" folder next to the app (e.g. D:\\PhotoSorter\\models).
-        # Installed .exe: never inside the install folder (an upgrade would replace it), always app data.
-        local = install_dir() / "models"
-        d = local if (local.is_dir() and not is_frozen()) else default_models_dir()
+        # v0.9.1: <output>/_index/models. Backward compatible: if that folder has no models yet but an older
+        # location does, copy them in once (originals stay put), so nothing is downloaded again. If the copy
+        # can't be made (drive full, read-only), keep using the older folder.
+        d = default_models_dir()
+        out = configured_output_root()
+        if out and Path(d) == library_models_dir(out) and not folder_has_models(d):
+            for old in legacy_models_dirs(out):
+                if old.resolve() == Path(d).resolve() or not folder_has_models(old):
+                    continue
+                if adopt_models(old, Path(d)):
+                    break
+                d = old
+                break
+        elif not out and not is_frozen():
+            # No output folder yet, run from source: a models folder next to the app (older source installs)
+            local = install_dir() / "models"
+            if local.is_dir() and not folder_has_models(d):
+                d = local
     d.mkdir(parents=True, exist_ok=True)
     return d
 

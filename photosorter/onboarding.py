@@ -13,7 +13,9 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .config import app_data_dir, default_models_dir, install_dir, is_frozen, load_app_config, models_dir, save_app_config
+from .config import (app_data_dir, configured_output_root, default_models_dir, folder_has_models, install_dir,
+                     is_frozen, legacy_models_dirs, library_models_dir, load_app_config, models_dir,
+                     save_app_config, set_active_output)
 
 log = logging.getLogger("photosorter")
 
@@ -257,11 +259,28 @@ def disk_check(models_folder, output_folder, sources=(), need_models_mb: int = M
 
 
 # ---- models ------------------------------------------------------------------------------------------------
+def models_override_active() -> bool:
+    """True when the models folder is fixed by PHOTOSORTER_MODELS or a custom folder saved in app.json."""
+    return bool(os.environ.get("PHOTOSORTER_MODELS") or load_app_config().get("models_dir"))
+
+
+def suggested_models_dir(output_folder=None) -> Path:
+    """Models folder to show in setup: the override if there is one, else <output>/_index/models."""
+    if models_override_active():
+        return models_dir()
+    return default_models_dir(output_folder or None)
+
+
 def set_models_dir(folder) -> Path:
-    """Remember a models folder outside the install folder (kept across updates)."""
+    """Remember a models folder outside the install folder (kept across updates). The default
+    (<output>/_index/models, v0.9.1) is stored as "" so it keeps following the output folder."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    if folder.resolve() == default_models_dir().resolve():
+    defaults = {default_models_dir().resolve()}
+    out = configured_output_root()
+    if out:
+        defaults.add(library_models_dir(out).resolve())
+    if folder.resolve() in defaults:
         save_app_config(models_dir="")
     else:
         save_app_config(models_dir=str(folder))
@@ -272,6 +291,14 @@ def find_existing_model_folders() -> list[Path]:
     """Model folders from an earlier source install (e.g. D:\\PhotoSorter\\PhotoSorter-v0.1-src\\models), so a
     friend upgrading from the zip doesn't download 1 GB again."""
     cands: list[Path] = []
+    current = models_dir().resolve()
+    # v0.9.1: models from the older default locations (<output>/models, %LOCALAPPDATA%\PhotoSorter\models)
+    for m in legacy_models_dirs():
+        try:
+            if folder_has_models(m) and m.resolve() != current and m not in cands:
+                cands.append(m)
+        except OSError:
+            pass
     roots = []
     if sys.platform == "win32":  # pragma: no cover - Windows only
         import string
@@ -386,7 +413,9 @@ def first_run_defaults() -> dict:
     except Exception:
         gui = {}
     pics = Path.home() / "Pictures"
+    output = gui.get("output") or str(Path.home() / "Pictures" / "Photo Sorter library")
     return {"sources": gui.get("sources") or ([str(pics)] if pics.is_dir() else []),
-            "output": gui.get("output") or str(Path.home() / "Pictures" / "Photo Sorter library"),
+            "output": output,
             "from_earlier_install": bool(gui.get("output")),
-            "models_dir": str(models_dir()), "update_check": load_app_config().get("update_check", True)}
+            # v0.9.1: suggest <output>/_index/models (older models are offered for copying on the models page)
+            "models_dir": str(suggested_models_dir(output)), "update_check": load_app_config().get("update_check", True)}

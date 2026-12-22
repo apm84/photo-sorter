@@ -73,6 +73,11 @@ def main(argv=None):
     sub.add_parser("check-update", help="check GitHub Releases for a newer version")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    if getattr(a, "out", None):
+        # v0.9.1: the default models folder is <output>/_index/models
+        from .config import set_active_output
+
+        set_active_output(a.out)
 
     if a.cmd == "run":
         from .config import Settings

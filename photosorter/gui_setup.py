@@ -10,7 +10,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from . import __version__, onboarding
-from .config import Settings, app_data_dir, save_app_config
+from .config import Settings, app_data_dir, library_models_dir, save_app_config
 
 GUI_STATE = app_data_dir() / "gui.json"
 STEPS = ("Welcome", "This PC", "Folders", "AI models", "Self-test", "Done")
@@ -40,6 +40,10 @@ class SetupWizard:
         self.sources = list(d["sources"])
         self.v_out = tk.StringVar(value=d["output"])
         self.v_models = tk.StringVar(value=d["models_dir"])
+        # v0.9.1: the models folder follows the output folder (<output>/_index/models) unless picked by hand
+        self.models_custom = onboarding.models_override_active()
+        self._models_auto = self.v_models.get()
+        self.v_out.trace_add("write", lambda *_a: self.follow_output())
         self.v_gpu = tk.BooleanVar(value=bool(self.prev.get("use_gpu", True)))
         self.v_ai = tk.BooleanVar(value=bool(self.prev.get("use_ai", True)))
         self.v_faces = tk.BooleanVar(value=bool(self.prev.get("use_faces", True)))
@@ -184,7 +188,7 @@ class SetupWizard:
         ttk.Entry(f, textvariable=self.v_out).grid(row=4, column=0, sticky="ew")
         ttk.Button(f, text="Browse...", command=lambda: self.pick(self.v_out, "Choose the output folder")).grid(
             row=4, column=1, sticky="ew", padx=4)
-        ttk.Label(f, text="AI models folder (about 1 GB, kept when the app updates):").grid(
+        ttk.Label(f, text="AI models folder (about 1 GB, kept inside the output folder's _index folder):").grid(
             row=5, column=0, sticky="w", pady=(8, 0))
         ttk.Entry(f, textvariable=self.v_models).grid(row=6, column=0, sticky="ew")
         ttk.Button(f, text="Browse...", command=lambda: self.pick(self.v_models, "Choose the models folder")).grid(
@@ -212,8 +216,18 @@ class SetupWizard:
     def pick(self, var, title):
         d = filedialog.askdirectory(title=title, parent=self.w)
         if d:
+            if var is self.v_models:
+                self.models_custom = True
             var.set(d)
             self.check_space()
+
+    def follow_output(self):
+        """Output folder changed: move the suggested models folder to <output>/_index/models."""
+        out = self.v_out.get().strip()
+        if self.models_custom or not out or self.v_models.get() != self._models_auto:
+            return
+        self._models_auto = str(library_models_dir(out))
+        self.v_models.set(self._models_auto)
 
     def check_space(self):
         self.space_lbl.config(text="Checking free space...")
@@ -232,6 +246,8 @@ class SetupWizard:
 
     def save_folders(self) -> bool:
         out, mdir = self.v_out.get().strip(), self.v_models.get().strip()
+        if out:
+            onboarding.set_active_output(out)
         if not out:
             messagebox.showinfo("Photo Sorter", "Choose an output folder for the sorted copy.", parent=self.w)
             return False
@@ -242,7 +258,13 @@ class SetupWizard:
                                    "one). Pick a separate folder.", parent=self.w)
             return False
         try:
-            onboarding.set_models_dir(mdir or onboarding.default_models_dir())
+            if mdir and self.models_custom and Path(mdir) != library_models_dir(out):
+                onboarding.set_models_dir(mdir)
+            elif mdir and Path(mdir) != library_models_dir(out) and \
+                    Path(mdir) != Path(onboarding.suggested_models_dir(out)):
+                onboarding.set_models_dir(mdir)      # typed a different folder by hand
+            else:
+                onboarding.set_models_dir(library_models_dir(out))
         except OSError as e:
             messagebox.showerror("Photo Sorter", f"Can't use that models folder: {e}", parent=self.w)
             return False
