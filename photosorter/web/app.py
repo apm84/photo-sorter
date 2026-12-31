@@ -142,6 +142,18 @@ def create_app(output_root: str | Path, enable_ai: bool = True) -> FastAPI:
     app.state.video_jobs = jobs
     lock = threading.Lock()
     app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
+
+    # Installable app (PWA): manifest and service worker are served from the root so the
+    # worker's scope covers every page. localhost counts as a secure context, so browsers allow it.
+    @app.get("/manifest.webmanifest")
+    def pwa_manifest():
+        return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json",
+                            headers={"Cache-Control": "no-cache"})
+
+    @app.get("/sw.js")
+    def pwa_service_worker():
+        return FileResponse(STATIC / "sw.js", media_type="text/javascript",
+                            headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
     app.add_middleware(SelectiveGZip)
 
     @app.middleware("http")
